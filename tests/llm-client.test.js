@@ -4,7 +4,7 @@ import { setupDb, addSource } from './helpers/db.js';
 
 const db = setupDb();
 const { default: LLMManager } = await import('../src/llm/manager.js');
-const { LLM_CONFIG } = await import('../src/llm/config.js');
+const { LLM_CONFIG, gatewayBinding, gatewayHealth } = await import('../src/llm/config.js');
 const { ArticleAnalyzer } = await import('../src/services/article-analyzer.js');
 const { Article } = await import('../src/db/models.js');
 const { analyzeSingleArticle } = await import('../src/ingestion/rss-parser.js');
@@ -22,7 +22,7 @@ async function managerFor(stub, adapter = 'openai') {
   expect(ok).toBe(true);
   return m;
 }
-const clearEnv = () => { for (const k of ['LLM_BASE_URL', 'LLM_MODEL', 'LLM_API_KEY', 'LLM_TIMEOUT_MS', 'LLM_MAX_CONCURRENCY', 'LLM_QUEUE_MAX', 'LLM_JSON_MODE']) delete process.env[k]; };
+const clearEnv = () => { for (const k of ['LLM_BASE_URL', 'LLM_MODEL', 'LLM_API_KEY', 'LLM_TIMEOUT_MS', 'LLM_MAX_CONCURRENCY', 'LLM_QUEUE_MAX', 'LLM_JSON_MODE', 'CELLAR_AI_URL', 'CELLAR_AI_TOKEN', 'CELLAR_AI_MODEL', 'CELLAR_AI_GATEWAY']) delete process.env[k]; };
 
 beforeEach(() => { jest.spyOn(console, 'log').mockImplementation(() => {}); jest.spyOn(console, 'error').mockImplementation(() => {}); jest.spyOn(console, 'warn').mockImplementation(() => {}); });
 afterEach(() => { jest.restoreAllMocks(); clearEnv(); });
@@ -49,6 +49,120 @@ describe('configuration', () => {
     expect(LLM_CONFIG.adapters.ollama.base_url).toBe('http://gateway.test/v1');
     expect(LLM_CONFIG.timeout_ms).toBe(5000);
     expect(LLM_CONFIG.max_concurrency).toBe(2);
+  });
+});
+
+describe('Cellar AI gateway mode (CELLAR_AI_*)', () => {
+  test('CELLAR_AI_URL drives the OpenAI adapter, forces openai, raises the timeout, drops OPENAI_*/OLLAMA_*', () => {
+    process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1';
+    process.env.OPENAI_API_KEY = 'sk-should-be-ignored';
+    process.env.OLLAMA_BASE_URL = 'https://api.ollama.com';
+    process.env.CELLAR_AI_URL = 'http://127.0.0.1:55555/v1';
+    process.env.CELLAR_AI_TOKEN = 'gw-token';
+    process.env.CELLAR_AI_MODEL = 'route/news';
+    process.env.CELLAR_AI_GATEWAY = 'open-news';
+    try {
+      expect(LLM_CONFIG.gateway_mode).toBe(true);
+      expect(LLM_CONFIG.default_adapter).toBe('openai');
+      expect(LLM_CONFIG.timeout_ms).toBe(450000);
+      const a = LLM_CONFIG.adapters;
+      expect(a.openai.base_url).toBe('http://127.0.0.1:55555/v1');
+      expect(a.openai.api_key).toBe('gw-token');
+      expect(a.openai.model).toBe('route/news');
+      // OPENAI_*/OLLAMA_* are ignored; even the ollama adapter points at the gateway, not the cloud.
+      expect(a.openai.api_key).not.toBe('sk-should-be-ignored');
+      expect(a.ollama.base_url).toBe('http://127.0.0.1:55555/v1');
+      // health shows the binding, never the token
+      const h = gatewayHealth();
+      expect(h).toEqual({ bound: true, gateway: 'open-news', model: 'route/news', url: 'http://127.0.0.1:55555/v1' });
+      expect(JSON.stringify(h)).not.toContain('gw-token');
+    } finally {
+      delete process.env.OPENAI_BASE_URL; delete process.env.OPENAI_API_KEY; delete process.env.OLLAMA_BASE_URL;
+    }
+  });
+
+  test('LLM_TIMEOUT_MS still overrides the gateway-mode default', () => {
+    process.env.CELLAR_AI_URL = 'http://127.0.0.1:55555/v1';
+    process.env.LLM_TIMEOUT_MS = '7000';
+    expect(LLM_CONFIG.timeout_ms).toBe(7000);
+  });
+
+  test('no gateway binding => direct mode, defaults unchanged', () => {
+    expect(gatewayBinding()).toBeNull();
+    expect(LLM_CONFIG.gateway_mode).toBe(false);
+    expect(gatewayHealth()).toEqual({ bound: false });
+  });
+
+  test('a real call through a gateway-shaped endpoint succeeds (openai adapter, bearer token)', async () => {
+    const stub = await startStub((req, res) => {
+      if (req.url === '/models') return json(res, 200, { data: [{ id: 'route/news' }] });
+      json(res, 200, chatReply(GOOD));
+    });
+    process.env.CELLAR_AI_URL = stub.url;
+    process.env.CELLAR_AI_TOKEN = 'gw-token';
+    process.env.CELLAR_AI_MODEL = 'route/news';
+    process.env.CELLAR_AI_GATEWAY = 'open-news';
+    const m = new LLMManager();
+    expect(await m.initialize()).toBe(true);          // uses default_adapter = openai, no args
+    const r = await m.detectBias('text');
+    await stub.close();
+    expect(r.bias_score).toBe(-0.4);
+    const chat = stub.requests.find(q => q.url === '/chat/completions');
+    expect(JSON.parse(chat.body).model).toBe('route/news');
+    expect(chat.headers.authorization).toBe('Bearer gw-token');
+  });
+
+  test('a failed gateway init does not fall back to another provider', async () => {
+    // /models 500 => openai init fails; in gateway mode there is no fallback.
+    const stub = await startStub((req, res) => json(res, 500, { error: { message: 'down' } }));
+    process.env.CELLAR_AI_URL = stub.url;
+    process.env.CELLAR_AI_TOKEN = 'gw-token';
+    process.env.CELLAR_AI_MODEL = 'route/news';
+    const m = new LLMManager();
+    const ok = await m.initialize();
+    await stub.close();
+    expect(ok).toBe(false);
+    expect(m.currentAdapter).toBeNull();
+    // No fallback: only the openai adapter's single /models probe, never an ollama /api/tags or a
+    // second provider's /models.
+    expect(stub.requests.filter(q => q.url === '/models')).toHaveLength(1);
+    expect(stub.requests.some(q => q.url === '/api/tags')).toBe(false);
+  });
+});
+
+describe('gateway back-pressure and error codes', () => {
+  const chatHandlerOnce = (first, then) => { let n = 0; return (req, res) => req.url === '/models' ? json(res, 200, { data: [] }) : (n++ === 0 ? first(res) : then(res)); };
+
+  test('503 then 200: Retry-After is honored and the call ultimately succeeds', async () => {
+    const stub = await startStub(chatHandlerOnce(
+      (res) => { res.setHeader('retry-after', '0'); json(res, 503, { error: { message: 'busy' } }); },
+      (res) => json(res, 200, chatReply(GOOD))
+    ));
+    const m = await managerFor(stub);
+    const r = await m.detectBias('text');
+    await stub.close();
+    expect(r.bias_score).toBe(-0.4);
+    expect(stub.requests.filter(q => q.url === '/chat/completions')).toHaveLength(2);
+  });
+
+  test('persistent 503 is back-pressure: _failed and _queue_full (retryable, uncounted)', async () => {
+    const stub = await startStub((req, res) => req.url === '/models' ? json(res, 200, { data: [] }) : (res.setHeader('retry-after', '0'), json(res, 503, { error: { message: 'overloaded' } })));
+    const m = await managerFor(stub);
+    const r = await m.detectBias('text');
+    await stub.close();
+    expect(r._failed).toBe(true);
+    expect(r._queue_full).toBe(true);
+  });
+
+  test('a non-429/503 error carries the HTTP code and cf-aig-log-id in the reasoning', async () => {
+    const stub = await startStub((req, res) => req.url === '/models' ? json(res, 200, { data: [] }) : (res.setHeader('cf-aig-log-id', 'LOG-123'), json(res, 500, { error: { message: 'upstream exploded' } })));
+    const m = await managerFor(stub);
+    const r = await m.detectBias('text');
+    await stub.close();
+    expect(r._failed).toBe(true);
+    expect(r._queue_full).toBeUndefined();
+    expect(r.reasoning).toContain('HTTP 500');
+    expect(r.reasoning).toContain('cf-aig-log-id: LOG-123');
   });
 });
 
@@ -147,6 +261,18 @@ describe('Ollama-compatible endpoint', () => {
     const gen = JSON.parse(stub.requests.find(q => q.url === '/api/generate').body);
     expect(gen.model).toBe('local-model');
     expect(gen.format).toBe('json');
+  });
+
+  test('the configured model is NOT silently swapped when it is absent from /api/tags', async () => {
+    const stub = await startStub((req, res) => {
+      if (req.url === '/api/tags') return json(res, 200, { models: [{ name: 'a-different-model' }] });
+      json(res, 200, { response: JSON.stringify(GOOD) });
+    });
+    const m = await managerFor(stub, 'ollama');
+    await m.detectBias('text');
+    await stub.close();
+    const gen = JSON.parse(stub.requests.find(q => q.url === '/api/generate').body);
+    expect(gen.model).toBe('local-model');          // kept as configured, not the first available
   });
 });
 

@@ -5,18 +5,45 @@ function intEnv(name, dflt) {
   return Number.isFinite(v) ? v : dflt;
 }
 
+// Cellar AI gateway binding (dogfood H). When a confined Cellar PaaS app is bound to an AI
+// gateway (`cellar paas ai:bind`), its processes get CELLAR_AI_URL/TOKEN/MODEL/GATEWAY. The
+// gateway is the app's ONLY path to a model (the host loopback Ollama is blackholed), it is
+// OpenAI-compatible, and it enforces the limits, budget and logging. So when CELLAR_AI_URL is
+// set we drive the OpenAI adapter straight at it, ignore the per-provider OPENAI_*/OLLAMA_*
+// variables entirely, and never fall back to another adapter.
+export function gatewayBinding(env = process.env) {
+  if (!env.CELLAR_AI_URL) return null;
+  return {
+    url: env.CELLAR_AI_URL,
+    token: env.CELLAR_AI_TOKEN || '',
+    model: env.CELLAR_AI_MODEL || '',
+    gateway: env.CELLAR_AI_GATEWAY || null,
+  };
+}
+// Non-secret view of the binding for /api/health (never the token).
+export function gatewayHealth(env = process.env) {
+  const g = gatewayBinding(env);
+  return g ? { bound: true, gateway: g.gateway, model: g.model || null, url: g.url } : { bound: false };
+}
+
 export const LLM_CONFIG = {
-  // Default adapter to use - DB takes priority over env var
+  // Whether this process reaches its model only through a Cellar AI gateway.
+  get gateway_mode() { return !!gatewayBinding(); },
+
+  // Default adapter to use - DB takes priority over env var. In gateway mode the only reachable
+  // backend is the OpenAI-compatible gateway, so the adapter is always 'openai'.
   get default_adapter() {
+    if (gatewayBinding()) return 'openai';
     try {
       return Settings.get('llm_adapter') || process.env.LLM_ADAPTER || 'ollama';
     } catch {
       return process.env.LLM_ADAPTER || 'ollama';
     }
   },
-  
-  // Per-call timeout, concurrency and queue limits (read on every use, so env changes apply)
-  get timeout_ms() { return intEnv('LLM_TIMEOUT_MS', 120000); },
+
+  // Per-call timeout, concurrency and queue limits (read on every use, so env changes apply).
+  // A local gateway model is much slower than a hosted API, so the gateway-mode default is higher.
+  get timeout_ms() { return intEnv('LLM_TIMEOUT_MS', gatewayBinding() ? 450000 : 120000); },
   get max_concurrency() { return Math.max(1, intEnv('LLM_MAX_CONCURRENCY', 1)); },
   get queue_max() { return Math.max(0, intEnv('LLM_QUEUE_MAX', 50)); },
   // Ask for JSON/structured output where the endpoint supports it (LLM_JSON_MODE=false to disable)
@@ -26,27 +53,36 @@ export const LLM_CONFIG = {
   // Generic overrides: when LLM_BASE_URL / LLM_MODEL / LLM_API_KEY are set they replace the
   // base URL, model and key of the OpenAI-compatible and Ollama-compatible adapters
   // (ollama, openai, lmstudio). Unset, the per-provider variables below apply exactly as before.
+  // In gateway mode LLM_* fall back to CELLAR_AI_URL/MODEL/TOKEN and OPENAI_*/OLLAMA_* are ignored.
   get adapters() {
     const e = process.env;
-    const o = { base: e.LLM_BASE_URL, model: e.LLM_MODEL, key: e.LLM_API_KEY };
+    const g = gatewayBinding(e);
+    const o = {
+      base: e.LLM_BASE_URL || (g ? g.url : undefined),
+      model: e.LLM_MODEL || (g ? g.model : undefined),
+      key: e.LLM_API_KEY || (g ? g.token : undefined),
+    };
+    // In gateway mode the per-provider variables are dropped so a leftover credential cannot send
+    // traffic to a hosted provider; everything goes through the gateway's OpenAI-compatible endpoint.
+    const prov = (name) => (g ? undefined : e[name]);
     return {
       ollama: {
-        base_url: o.base || e.OLLAMA_BASE_URL || 'http://localhost:11434',
-        model: o.model || e.OLLAMA_MODEL || 'llama3.2:latest',
-        api_key: o.key || e.OLLAMA_API_KEY || e.OPENAI_API_KEY || '',
+        base_url: o.base || prov('OLLAMA_BASE_URL') || 'http://localhost:11434',
+        model: o.model || prov('OLLAMA_MODEL') || 'llama3.2:latest',
+        api_key: o.key || prov('OLLAMA_API_KEY') || prov('OPENAI_API_KEY') || '',
         options: { temperature: 0.7, max_tokens: 1000 }
       },
 
       lmstudio: {
-        base_url: o.base || e.LMSTUDIO_BASE_URL || 'http://localhost:1234/v1',
-        model: o.model || e.LMSTUDIO_MODEL || 'local-model',
-        api_key: o.key || e.LMSTUDIO_API_KEY || 'lm-studio'
+        base_url: o.base || prov('LMSTUDIO_BASE_URL') || 'http://localhost:1234/v1',
+        model: o.model || prov('LMSTUDIO_MODEL') || 'local-model',
+        api_key: o.key || prov('LMSTUDIO_API_KEY') || 'lm-studio'
       },
 
       openai: {
-        base_url: o.base || e.OPENAI_BASE_URL || 'https://api.openai.com/v1',
-        api_key: o.key || e.OPENAI_API_KEY,
-        model: o.model || e.OPENAI_MODEL || 'gpt-4o-mini',
+        base_url: o.base || prov('OPENAI_BASE_URL') || 'https://api.openai.com/v1',
+        api_key: o.key || prov('OPENAI_API_KEY'),
+        model: o.model || prov('OPENAI_MODEL') || 'gpt-4o-mini',
         options: { temperature: 0.7, max_tokens: 1000 }
       },
 

@@ -1,4 +1,4 @@
-import { LLM_CONFIG } from './config.js';
+import { LLM_CONFIG, gatewayBinding } from './config.js';
 import { OllamaAdapter } from './adapters/ollama.js';
 import { LMStudioAdapter } from './adapters/lmstudio.js';
 import { OpenAIAdapter } from './adapters/openai.js';
@@ -40,9 +40,16 @@ class LLMManager {
       return true;
     }
 
+    // In gateway mode the AI gateway is the only reachable backend; never fall back to a
+    // provider the confined app cannot reach anyway (and must not try to).
+    if (gatewayBinding()) {
+      console.error(`❌ Gateway adapter ${targetAdapter} failed to initialize; no fallback in gateway mode`);
+      return false;
+    }
+
     // Fallback to other adapters if primary fails
     console.warn(`⚠️  ${targetAdapter} failed to initialize. Trying fallbacks...`);
-    
+
     const fallbackOrder = ['ollama', 'lmstudio', 'openai', 'anthropic', 'gemini']
       .filter(name => name !== targetAdapter);
     

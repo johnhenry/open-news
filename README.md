@@ -21,7 +21,7 @@ An open-source news aggregator that compares how stories are reported across the
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 22+ (24 recommended; declared in `.node-version`, `.nvmrc` and `engines.node`)
 - npm or yarn
 - SQLite3
 
@@ -151,6 +151,27 @@ All optional; with none of them set behaviour is unchanged (provider from `LLM_A
 Failed LLM analysis is stored as `analysis_method = llm_failed` (or `llm_skipped` after 3 tries) with no
 confidence and the source's default bias, never as an LLM score of 0. Only articles ingested in the last
 3 days are ever retried; nothing iterates the history.
+
+#### Cellar AI gateway mode (`CELLAR_AI_*`)
+
+When this app runs as a confined [Cellar](https://github.com/johnhenry/cellar) PaaS app bound to an AI
+gateway (`cellar paas ai:bind <app> <gateway> --model route/<name>`), its processes receive
+`CELLAR_AI_URL`, `CELLAR_AI_TOKEN`, `CELLAR_AI_MODEL` and `CELLAR_AI_GATEWAY`. The gateway is the app's
+only path to a model (the host Ollama is unreachable from the confined network), it is OpenAI-compatible,
+and it owns the limits, budget, retries and request logs.
+
+When `CELLAR_AI_URL` is set:
+
+- the OpenAI adapter is forced and pointed at the gateway; `LLM_BASE_URL/MODEL/API_KEY` fall back to
+  `CELLAR_AI_URL/MODEL/TOKEN`;
+- `OPENAI_*` and `OLLAMA_*` are ignored and there is **no** fallback to another provider;
+- the per-call timeout defaults to `450000` ms (a local gateway model is slow);
+- a `429`/`503` from the gateway is **back-pressure**: it honors `Retry-After` and is retried without
+  counting as an attempt (the article stays retryable); other errors are stored as `llm_failed` with the
+  HTTP code and the gateway's `cf-aig-log-id`.
+
+These four variables are reserved on Cellar (the token rotates on every deploy); set them only through
+`ai:bind`. `GET /api/health` reports the binding (`llm.mode`, `llm.gateway`, never the token).
 
 ### Tests
 

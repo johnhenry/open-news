@@ -90,31 +90,70 @@ export class OpenAIAdapter extends BaseLLMAdapter {
     };
 
     try {
-      let response = await send(wantJson);
+      let useJson = wantJson;
+      // 429/503 from a Cellar AI gateway (or any provider) is back-pressure, not a real failure:
+      // honor Retry-After and try again a bounded number of times without counting it as an attempt.
+      for (let attempt = 0; ; attempt++) {
+        let response = await send(useJson);
 
-      // Some OpenAI-compatible servers reject response_format: retry once without it
-      // and remember, so later calls do not repeat the failed attempt.
-      if (!response.ok && wantJson && response.status === 400) {
-        const message = await errorText(response);
-        if (/response_format|json_object|json mode/i.test(message)) {
-          this.jsonModeUnsupported = true;
-          response = await send(false);
-        } else {
-          throw new Error(`OpenAI request failed (HTTP 400): ${message}`);
+        // Some OpenAI-compatible servers reject response_format: retry once without it
+        // and remember, so later calls do not repeat the failed attempt.
+        if (!response.ok && useJson && response.status === 400) {
+          const message = await errorText(response);
+          if (/response_format|json_object|json mode/i.test(message)) {
+            this.jsonModeUnsupported = true;
+            useJson = false;
+            response = await send(false);
+          } else {
+            throw this._httpError(400, message, response);
+          }
         }
-      }
 
-      if (!response.ok) {
-        throw new Error(`OpenAI request failed (HTTP ${response.status}): ${await errorText(response)}`);
-      }
+        if (!response.ok) {
+          const status = response.status;
+          if ((status === 429 || status === 503) && attempt < BACKPRESSURE_MAX_RETRIES) {
+            await sleep(retryAfterMs(response, attempt));
+            continue;                                  // not a counted attempt
+          }
+          throw this._httpError(status, await errorText(response), response);
+        }
 
-      const data = await response.json();
-      const content = data?.choices?.[0]?.message?.content;
-      if (typeof content !== 'string') throw new Error('OpenAI response had no message content');
-      return content;
+        const data = await response.json();
+        const content = data?.choices?.[0]?.message?.content;
+        if (typeof content !== 'string') throw new Error('OpenAI response had no message content');
+        return content;
+      }
     } catch (error) {
       console.error('OpenAI completion error:', error.message);
       throw error;
     }
   }
+
+  // Build an Error that carries the HTTP status and the gateway's cf-aig-log-id, and is flagged as
+  // back-pressure for 429/503 so callers leave the article retryable without burning a retry.
+  _httpError(status, message, response) {
+    const logId = response?.headers?.get?.('cf-aig-log-id') || null;
+    const err = new Error(
+      `OpenAI request failed (HTTP ${status})${logId ? ` [cf-aig-log-id: ${logId}]` : ''}: ${message}`
+    );
+    err.status = status;
+    err.cfAigLogId = logId;
+    if (status === 429 || status === 503) err.backpressure = true;
+    return err;
+  }
+}
+
+const BACKPRESSURE_MAX_RETRIES = 2;
+const BACKPRESSURE_MAX_WAIT_MS = 60000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Retry-After may be seconds or an HTTP date; fall back to a short growing wait.
+function retryAfterMs(response, attempt) {
+  const h = response?.headers?.get?.('retry-after');
+  if (h) {
+    const secs = Number(h);
+    if (Number.isFinite(secs)) return Math.min(Math.max(secs * 1000, 0), BACKPRESSURE_MAX_WAIT_MS);
+    const ms = Date.parse(h) - Date.now();
+    if (Number.isFinite(ms) && ms > 0) return Math.min(ms, BACKPRESSURE_MAX_WAIT_MS);
+  }
+  return Math.min(1000 * (attempt + 1), BACKPRESSURE_MAX_WAIT_MS);
 }
