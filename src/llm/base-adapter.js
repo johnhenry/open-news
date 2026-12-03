@@ -46,13 +46,16 @@ export class BaseLLMAdapter {
     } catch (error) {
       console.error(`Bias detection failed with ${this.name}:`, error.message);
       // A failed call is "not analysed": _failed makes callers record that, never a score of 0.
+      // The reasoning carries the HTTP code and (for a gateway) the cf-aig-log-id from error.message.
+      // 429/503 is back-pressure (_queue_full): the caller leaves the article retryable, uncounted.
       return {
         bias_score: null,
         confidence: null,
         reasoning: `LLM call failed: ${error.message}`,
         indicators: [],
         error: error.message,
-        _failed: true
+        _failed: true,
+        ...(error.backpressure ? { _queue_full: true } : {})
       };
     }
   }
@@ -79,7 +82,8 @@ export class BaseLLMAdapter {
           dates: []
         },
         error: error.message,
-        _failed: true
+        _failed: true,
+        ...(error.backpressure ? { _queue_full: true } : {})
       };
     }
   }

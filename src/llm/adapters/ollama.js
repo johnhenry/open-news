@@ -34,13 +34,12 @@ export class OllamaAdapter extends BaseLLMAdapter {
       const isCloud = !this.baseUrl.includes('localhost') && !this.baseUrl.includes('127.0.0.1');
       console.log(`✅ Ollama${isCloud ? ' Cloud' : ''} connected. Available models: ${models.map(m => m.name).join(', ')}`);
 
-      // Check if the configured model exists
+      // The configured model is used as-is. Do NOT silently swap in a different model when it is
+      // absent: that hides a misconfiguration and can route requests to the wrong model. A missing
+      // model is warned about; the request fails loudly later if it truly is not served.
       const modelExists = models.some(m => m.name === this.model);
       if (!modelExists && models.length > 0) {
         console.warn(`⚠️  Model ${this.model} not found. Available: ${models.map(m => m.name).join(', ')}`);
-        // Use first available model as fallback
-        this.model = models[0].name;
-        console.log(`📝 Using ${this.model} as fallback`);
       }
 
       return true;
@@ -120,50 +119,4 @@ export class OllamaAdapter extends BaseLLMAdapter {
     }
   }
 
-  async pullModel(modelName) {
-    console.log(`📥 Pulling Ollama model: ${modelName}`);
-
-    try {
-      const response = await this.fetchWithTimeout(`${this.baseUrl}/api/pull`, {
-        method: 'POST',
-        headers: this._getHeaders(),
-        body: JSON.stringify({
-          name: modelName,
-          stream: false
-        })
-      });
-
-      if (!response.ok) {
-        const error = await response.text();
-        throw new Error(`Failed to pull model: ${error}`);
-      }
-
-      const data = await response.json();
-      console.log(`✅ Model ${modelName} pulled successfully`);
-      return data;
-    } catch (error) {
-      console.error('Failed to pull Ollama model:', error);
-      throw error;
-    }
-  }
-
-  async ensureModel() {
-    try {
-      const response = await this.fetchWithTimeout(`${this.baseUrl}/api/show`, {
-        method: 'POST',
-        headers: this._getHeaders(),
-        body: JSON.stringify({ name: this.model })
-      });
-
-      if (response.status === 404) {
-        console.log(`Model ${this.model} not found. Pulling...`);
-        await this.pullModel(this.model);
-      }
-
-      return true;
-    } catch (error) {
-      console.error('Failed to ensure model:', error);
-      return false;
-    }
-  }
 }

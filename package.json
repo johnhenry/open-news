@@ -9,7 +9,7 @@
     "dev": "node src/server-dev.js",
     "dev:old": "nodemon src/server.js",
     "dev:split": "concurrently \"npm run dev:old\" \"cd frontend && npm run dev\"",
-    "build": "cd frontend && npm run build",
+    "build": "cd frontend && npm ci && npm run build",
     "build:prod": "npm run build && node src/server-prod.js",
     "preview": "npm run build && node src/server-prod.js",
     "migrate": "node src/db/migrate.js",
@@ -30,6 +30,9 @@
   ],
   "author": "",
   "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
     "@fastify/cors": "^11.2.0",
     "@fastify/helmet": "^13.0.2",

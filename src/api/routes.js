@@ -10,6 +10,8 @@ import {
 } from '../middleware/validation.js';
 import { ARTICLES, CLUSTERS, CACHE } from '../config/constants.js';
 import { requireInteractiveMode } from '../middleware/auth.js';
+import { LLM_CONFIG, gatewayHealth } from '../llm/config.js';
+import { Settings } from '../db/settings-model.js';
 
 // Simple in-memory cache for stats
 const statsCache = {
@@ -20,7 +22,24 @@ const statsCache = {
 export async function registerRoutes(fastify) {
 
   fastify.get('/api/health', async (request, reply) => {
-    return { status: 'ok', timestamp: new Date().toISOString(), version: process.env.GIT_REV || null };
+    // LLM binding: how this instance reaches a model. In gateway mode it shows the bound Cellar AI
+    // gateway and model (never the token); otherwise the adapter and whether analysis is enabled.
+    let llm;
+    try {
+      const gw = gatewayHealth();
+      let analysisEnabled = false, analysisMethod = null;
+      try { analysisEnabled = Settings.isLLMEnabled(); analysisMethod = Settings.get('analysis_method'); } catch { /* DB not ready */ }
+      llm = {
+        mode: LLM_CONFIG.gateway_mode ? 'gateway' : 'direct',
+        adapter: LLM_CONFIG.default_adapter,
+        gateway: gw,
+        analysis_enabled: analysisEnabled,
+        analysis_method: analysisMethod,
+      };
+    } catch {
+      llm = null;
+    }
+    return { status: 'ok', timestamp: new Date().toISOString(), version: process.env.GIT_REV || null, llm };
   });
 
   fastify.get('/api/articles', {
