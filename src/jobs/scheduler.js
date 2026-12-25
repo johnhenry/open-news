@@ -188,7 +188,8 @@ export async function scheduleIngestion(cronExpression = null) {
 export async function scheduleClustering(cronExpression = null) {
   schedule('clustering', '🔗', cronExpression, runClustering, r => ({
     clusters_created: r.clusters_created,
-    articles_processed: r.articles_processed
+    articles_processed: r.articles_processed,
+    backlog: r.backlog
   }));
 }
 

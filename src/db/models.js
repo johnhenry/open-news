@@ -361,12 +361,13 @@ export const Cluster = {
     `).get(id);
   },
 
+  /** `created_at` is optional (default: now); clusters are listed by it, newest first. */
   create(cluster) {
     const stmt = db.prepare(`
-      INSERT INTO clusters (title, summary, fact_core, confidence_score)
-      VALUES (@title, @summary, @fact_core, @confidence_score)
+      INSERT INTO clusters (title, summary, fact_core, confidence_score, created_at)
+      VALUES (@title, @summary, @fact_core, @confidence_score, COALESCE(datetime(@created_at), CURRENT_TIMESTAMP))
     `);
-    return stmt.run(cluster);
+    return stmt.run({ created_at: null, ...cluster });
   },
 
   update(id, updates) {
