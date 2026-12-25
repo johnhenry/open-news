@@ -152,6 +152,10 @@ Failed LLM analysis is stored as `analysis_method = llm_failed` (or `llm_skipped
 confidence and the source's default bias, never as an LLM score of 0. Only articles ingested in the last
 3 days are ever retried; nothing iterates the history.
 
+Older versions did store failures as `llm` with score 0 (`llm_reasoning = 'Analysis failed'`, no confidence).
+Those rows are not rewritten; the API reads them as `llm_skipped` with the source's default bias, and the
+analysis filter and cluster averages do the same. Backups and exports contain the stored values.
+
 #### Cellar AI gateway mode (`CELLAR_AI_*`)
 
 When this app runs as a confined [Cellar](https://github.com/johnhenry/cellar) PaaS app bound to an AI

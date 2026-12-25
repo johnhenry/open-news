@@ -8,13 +8,41 @@ const ALLOWED_ARTICLE_FIELDS = ['title', 'excerpt', 'content', 'image_url', 'bia
 // instead (the stored value is never rewritten) and sort by that effective date.
 const FUTURE_BOUND = "strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 day')";
 const EFFECTIVE_PUBLISHED = `(CASE WHEN a.published_at > ${FUTURE_BOUND} THEN strftime('%Y-%m-%dT%H:%M:%fZ', a.created_at) ELSE a.published_at END)`;
-const ARTICLE_COLS = `a.*, ${EFFECTIVE_PUBLISHED} AS published_at`;
 
-// Ordering by the expression cannot use the published_at index, so only do it while a
-// future-dated row actually exists (a cheap index range probe).
-function orderByPublished() {
-  const future = db.prepare(`SELECT 1 FROM articles a WHERE a.published_at > ${FUTURE_BOUND} LIMIT 1`).get();
-  return future ? `${EFFECTIVE_PUBLISHED} DESC` : 'a.published_at DESC';
+// Before new failures were stored as llm_failed, a failed LLM call was stored as an LLM result with
+// score 0. Those historic rows are left as they are; reads show them the way an unanalysed article is
+// stored today: llm_skipped (they are too old to be retried) with the source's default bias.
+const FALSE_LLM = "(a.analysis_method IS 'llm' AND a.llm_confidence IS NULL AND a.bias_score IS 0 AND a.llm_reasoning IS 'Analysis failed')";
+const EFFECTIVE_BIAS_SCORE = `(CASE WHEN ${FALSE_LLM} THEN s.bias_score ELSE a.bias_score END)`;
+
+// Needs `articles a` and `sources s`. Later columns win over the same names in a.*.
+const ARTICLE_COLS = `a.*, ${EFFECTIVE_PUBLISHED} AS published_at,
+  (CASE WHEN ${FALSE_LLM} THEN 'llm_skipped' ELSE a.analysis_method END) AS analysis_method,
+  (CASE WHEN ${FALSE_LLM} THEN s.bias ELSE a.bias END) AS bias,
+  ${EFFECTIVE_BIAS_SCORE} AS bias_score`;
+
+/**
+ * One page of articles, newest effective date first. Sorting everything by that expression cannot use
+ * an index, so two already-ordered lists are merged instead: the ordinary rows straight from the
+ * published_at index, and the (normally zero or very few) future-dated rows sorted by created_at.
+ * `where` may refer to `a` and `s`; `params` are its values.
+ */
+function pageByPublished({ where = '1', params = [], limit, offset = 0 }) {
+  const from = 'FROM articles a JOIN sources s ON a.source_id = s.id';
+  return db.prepare(`
+    WITH page AS (
+      SELECT a.id AS id, a.published_at AS effective ${from}
+      WHERE (a.published_at > ${FUTURE_BOUND}) IS NOT TRUE AND (${where})
+      UNION ALL
+      SELECT a.id, ${EFFECTIVE_PUBLISHED} ${from}
+      WHERE a.published_at > ${FUTURE_BOUND} AND (${where})
+      ORDER BY effective DESC
+      LIMIT ? OFFSET ?
+    )
+    SELECT ${ARTICLE_COLS}, s.name as source_name, s.bias as source_bias
+    FROM page JOIN articles a ON a.id = page.id JOIN sources s ON a.source_id = s.id
+    ORDER BY page.effective DESC, a.id
+  `).all(...params, ...params, limit, offset);
 }
 
 /**
@@ -76,13 +104,7 @@ export const Article = {
   },
 
   getAll(limit = 100, offset = 0) {
-    return db.prepare(`
-      SELECT ${ARTICLE_COLS}, s.name as source_name, s.bias as source_bias
-      FROM articles a
-      JOIN sources s ON a.source_id = s.id
-      ORDER BY ${orderByPublished()}
-      LIMIT ? OFFSET ?
-    `).all(limit, offset);
+    return pageByPublished({ limit, offset });
   },
 
   getById(id) {
@@ -110,14 +132,7 @@ export const Article = {
   },
 
   getUnclustered(limit = 200) {
-    return db.prepare(`
-      SELECT ${ARTICLE_COLS}, s.name as source_name, s.bias as source_bias
-      FROM articles a
-      JOIN sources s ON a.source_id = s.id
-      WHERE a.id NOT IN (SELECT article_id FROM article_clusters)
-      ORDER BY ${orderByPublished()}
-      LIMIT ?
-    `).all(limit);
+    return pageByPublished({ where: 'NOT EXISTS (SELECT 1 FROM article_clusters ac WHERE ac.article_id = a.id)', limit });
   },
 
   getByUrl(url) {
@@ -206,7 +221,8 @@ export const Article = {
     }
 
     if (analysis_method) {
-      conditions.push('a.analysis_method = ?');
+      if (analysis_method === 'llm') conditions.push(`NOT ${FALSE_LLM}`);
+      conditions.push(analysis_method === 'llm_skipped' ? `(a.analysis_method = ? OR ${FALSE_LLM})` : 'a.analysis_method = ?');
       params.push(analysis_method);
     }
 
@@ -221,18 +237,7 @@ export const Article = {
     `;
     const total = db.prepare(countQuery).get(...params).total;
 
-    // Get results
-    const query = `
-      SELECT ${ARTICLE_COLS}, s.name as source_name, s.bias as source_bias
-      FROM articles a
-      JOIN sources s ON a.source_id = s.id
-      ${whereClause}
-      ORDER BY ${orderByPublished()}
-      LIMIT ? OFFSET ?
-    `;
-    params.push(limit, offset);
-
-    const articles = db.prepare(query).all(...params);
+    const articles = pageByPublished({ where: conditions.join(' AND ') || '1', params, limit, offset });
 
     return { articles, total };
   },
@@ -421,7 +426,7 @@ export const Cluster = {
         SUM(CASE WHEN s.bias = 'center-right' THEN 1 ELSE 0 END) as center_right_count,
         SUM(CASE WHEN s.bias = 'right' THEN 1 ELSE 0 END) as right_count,
         COUNT(DISTINCT a.source_id) as source_count,
-        AVG(a.bias_score) as avg_bias_score
+        AVG(${EFFECTIVE_BIAS_SCORE}) as avg_bias_score
       FROM clusters c
       JOIN article_clusters ac ON c.id = ac.cluster_id
       JOIN articles a ON ac.article_id = a.id
@@ -499,7 +504,7 @@ export const Entity = {
       JOIN articles a ON e.article_id = a.id
       JOIN sources s ON a.source_id = s.id
       ${whereClause}
-      ORDER BY ${orderByPublished()}
+      ORDER BY ${EFFECTIVE_PUBLISHED} DESC
       LIMIT ? OFFSET ?
     `).all(...params, limit, offset);
 
