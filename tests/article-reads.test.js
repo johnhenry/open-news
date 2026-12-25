@@ -23,6 +23,7 @@ describe("historic 'Analysis failed' rows stored as LLM score 0", () => {
     falseId = add(left, 'false-zero', FALSE_LLM);
     realZeroId = add(left, 'real-zero', { ...FALSE_LLM, llm_confidence: 0.8, llm_reasoning: 'Neutral wording' });
     add(left, 'real-llm', { bias: 'right', bias_score: 0.4, analysis_method: 'llm', llm_confidence: 0.9, llm_reasoning: 'Slanted' });
+    add(left, 'llm-no-details', { ...FALSE_LLM, llm_reasoning: null });
     add(left, 'skipped', { analysis_method: 'llm_skipped', llm_reasoning: 'Analysis failed' });
   });
   afterAll(() => db.exec('DELETE FROM article_clusters; DELETE FROM clusters; DELETE FROM articles'));
@@ -37,8 +38,8 @@ describe("historic 'Analysis failed' rows stored as LLM score 0", () => {
   });
   test('the analysis filters and their totals agree with what is shown', () => {
     const llm = Article.search({ analysis_method: 'llm' });
-    expect(slugs(llm.articles).sort()).toEqual(['real-llm', 'real-zero']);
-    expect(llm.total).toBe(2);
+    expect(slugs(llm.articles).sort()).toEqual(['llm-no-details', 'real-llm', 'real-zero']);
+    expect(llm.total).toBe(3);
     const skipped = Article.search({ analysis_method: 'llm_skipped' });
     expect(slugs(skipped.articles).sort()).toEqual(['false-zero', 'skipped']);
     expect(skipped.total).toBe(2);

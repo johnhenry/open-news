@@ -12,7 +12,7 @@ const EFFECTIVE_PUBLISHED = `(CASE WHEN a.published_at > ${FUTURE_BOUND} THEN st
 // Before new failures were stored as llm_failed, a failed LLM call was stored as an LLM result with
 // score 0. Those historic rows are left as they are; reads show them the way an unanalysed article is
 // stored today: llm_skipped (they are too old to be retried) with the source's default bias.
-const FALSE_LLM = "(a.analysis_method = 'llm' AND a.llm_confidence IS NULL AND a.bias_score = 0 AND a.llm_reasoning = 'Analysis failed')";
+const FALSE_LLM = "(a.analysis_method IS 'llm' AND a.llm_confidence IS NULL AND a.bias_score IS 0 AND a.llm_reasoning IS 'Analysis failed')";
 const EFFECTIVE_BIAS_SCORE = `(CASE WHEN ${FALSE_LLM} THEN s.bias_score ELSE a.bias_score END)`;
 
 // Needs `articles a` and `sources s`. Later columns win over the same names in a.*.
