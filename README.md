@@ -146,7 +146,16 @@ All optional; with none of them set behaviour is unchanged (provider from `LLM_A
 | `LLM_QUEUE_MAX` | `50` | Calls allowed to wait; beyond that a call is refused (article stays retryable) |
 | `LLM_JSON_MODE` | `true` | Ask for JSON output (`response_format` / Ollama `format: json`); retried without if the server rejects it |
 | `EMBEDDINGS_BASE_URL` / `EMBEDDINGS_MODEL` / `EMBEDDINGS_API_KEY` | unset | OpenAI-compatible `/embeddings` for cluster refinement; unset uses the local MiniLM model. Failure falls back to keyword clusters |
+| `CLUSTER_BACKLOG_BATCH` | unset (off) | Older, never-clustered articles to try per clustering run, after the usual newest 1000 (max 1000) |
 | `ALLOW_ARTICLE_CLEANUP` | unset (off) | Retention cleanup deletes nothing unless this is `true` |
+
+Clustering looks at the newest 1000 unclustered articles. With `CLUSTER_BACKLOG_BATCH=500`, each run also
+takes the next 500 older ones, working back in time from where the last run stopped (kept in the
+`cluster_backlog_cursor` setting) until the history is used up. It only adds clusters: articles are not
+changed, the clusters are dated by their newest article, and no LLM summaries are requested for them.
+Articles are compared within a batch only, so a story split across two batches is not joined, and older
+articles are not added to existing clusters. Pairwise comparison blocks the process while it runs, so start
+small. In `research` content mode each candidate cluster also computes embeddings, as in normal clustering.
 
 Failed LLM analysis is stored as `analysis_method = llm_failed` (or `llm_skipped` after 3 tries) with no
 confidence and the source's default bias, never as an LLM score of 0. Only articles ingested in the last

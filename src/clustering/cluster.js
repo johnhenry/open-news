@@ -16,7 +16,11 @@ function getLLMClusterSummaryRateLimit() {
   return val === -1 ? Infinity : val;
 }
 
-export async function clusterArticles(articles) {
+/**
+ * `backlog: true` is for old articles: the clusters are dated by their newest article, so they do not
+ * appear as today's news, and no LLM summaries are requested for them.
+ */
+export async function clusterArticles(articles, { backlog = false } = {}) {
   if (articles.length < 2) {
     console.log('Not enough articles to cluster');
     return [];
@@ -40,7 +44,8 @@ export async function clusterArticles(articles) {
 
   const savedClusters = [];
   for (const clusterArticles of refinedClusters) {
-    const clusterId = await saveCluster(clusterArticles);
+    const createdAt = backlog ? clusterArticles.map(a => a.published_at).sort().at(-1) : null;
+    const clusterId = await saveCluster(clusterArticles, createdAt);
     if (clusterId) {
       savedClusters.push({
         id: clusterId,
@@ -51,7 +56,7 @@ export async function clusterArticles(articles) {
   }
 
   // Fire off async LLM cluster summarization (non-blocking)
-  if (savedClusters.length > 0 && Settings.isLLMEnabled()) {
+  if (!backlog && savedClusters.length > 0 && Settings.isLLMEnabled()) {
     generateLLMClusterSummaries(savedClusters).catch(err => {
       console.error('Async LLM cluster summarization failed:', err.message);
     });
@@ -251,7 +256,7 @@ async function refineClusterWithEmbeddings(articles, minClusterSize) {
   }
 }
 
-async function saveCluster(articles) {
+async function saveCluster(articles, createdAt) {
   try {
     const clusterTitle = generateClusterTitle(articles);
     const summary = generateClusterSummary(articles);
@@ -262,7 +267,8 @@ async function saveCluster(articles) {
       title: clusterTitle,
       summary: summary,
       fact_core: factCore,
-      confidence_score: confidenceScore
+      confidence_score: confidenceScore,
+      created_at: createdAt
     });
 
     const clusterId = result.lastInsertRowid;
