@@ -657,7 +657,7 @@
 
 .jobs-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: 20px;
   margin-bottom: 30px;
 }
@@ -908,4 +908,62 @@
   opacity: 0.55 !important;
   background-color: #f3f4f6 !important;
   color: #9ca3af;
+}
+
+/* ===== Phones and narrow windows ===== */
+
+@media (max-width: 768px) {
+  .settings-page {
+    padding: 12px 0;
+  }
+
+  .settings-content {
+    padding: 16px;
+  }
+
+  .settings-tabs button {
+    padding: 10px 12px;
+  }
+
+  .section-header,
+  .source-item,
+  .source-info,
+  .source-actions,
+  .job-header,
+  .settings-actions,
+  .form-checkboxes,
+  .form-actions {
+    flex-wrap: wrap;
+  }
+
+  .source-item {
+    gap: 12px;
+  }
+
+  .source-info {
+    gap: 8px;
+  }
+
+  .form-row {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  /* Label above its control instead of beside it */
+  .setting-item label {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .setting-label {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .setting-item input,
+  .setting-item select,
+  .setting-item textarea {
+    min-width: 0;
+    max-width: 100%;
+  }
 }

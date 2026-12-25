@@ -81,7 +81,7 @@ function Sources() {
 
       <div className="card" style={{ marginBottom: '30px' }}>
         <h3>Source Statistics</h3>
-        <div style={{ display: 'flex', gap: '40px', marginTop: '20px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px 40px', marginTop: '20px' }}>
           <div>
             <span style={{ fontSize: '24px', fontWeight: 'bold' }}>{sources.total}</span>
             <span style={{ marginLeft: '10px', color: '#6b7280' }}>Total Sources</span>
@@ -101,11 +101,11 @@ function Sources() {
             {bias.toUpperCase()} SOURCES
           </h2>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '20px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 300px), 1fr))', gap: '20px' }}>
             {sources.by_bias[bias]?.map(source => (
               <div key={source.id} style={{ padding: '15px', background: '#f9fafb', borderRadius: '6px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start' }}>
-                  <div style={{ flex: 1 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
                     <h3 style={{ fontSize: '16px', marginBottom: '5px' }}>
                       <a href={source.url} target="_blank" rel="noopener noreferrer"
                          style={{ color: '#1f2937', textDecoration: 'none' }}>

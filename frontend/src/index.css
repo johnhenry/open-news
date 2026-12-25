@@ -473,6 +473,7 @@ body {
 
 .dashboard__sort-controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   background: #f3f4f6;
   border-radius: 8px;
